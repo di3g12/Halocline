@@ -1,0 +1,13 @@
+[general]
+import = ["~/.config/alacritty/theme.toml"]
+
+[window]
+opacity = 0.6
+padding = { x = 2, y = 2 }
+
+[font]
+normal = { family = "Hack" }
+size = 11.0
+
+[cursor]
+style = "Beam"

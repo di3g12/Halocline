@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""halocline: one command for the shell.  Run 'halocline help'."""
+import getpass, glob, json, os, re, shutil, subprocess, sys, tempfile, zipfile
+from pathlib import Path
+
+HOME = Path.home()
+HYPR = HOME / ".config" / "hypr"
+CONF = HOME / ".config" / "halocline"
+
+USAGE = """Use: halocline COMMAND
+  theme [PICTURE]     redo the colors (from the current wallpaper, or PICTURE)
+  lang [en|it|es|fr|de]   show or switch the language
+  update [FOLDER]     apply FOLDER, or a newer zip from your downloads (asks first)
+  ram                 show what is using memory (asks for your password)
+  doctor              report to paste into a bug report"""
+
+# command: what stops working without it
+BINARIES = {
+    "hyprctl": "everything", "hyprpaper": "wallpaper", "hyprlock": "lock screen",
+    "hypridle": "auto-lock", "waybar": "top bar", "mako": "notifications",
+    "swayosd-server": "volume slider", "swayosd-client": "volume keys",
+    "grim": "screenshots", "slurp": "area selection", "wf-recorder": "recording",
+    "hyprpicker": "screen freeze", "wl-copy": "clipboard", "jq": "recording",
+    "notify-send": "popups", "pactl": "recording sound", "brightnessctl": "brightness keys",
+    "playerctl": "media keys", "kitty": "terminal", "nordend": "file manager",
+    "nmcli": "Wi-Fi page", "bluetoothctl": "Bluetooth page",
+}
+
+def run(*cmd):
+    """Output of a command, or None if it is missing, fails or hangs."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+def read(path, default="missing"):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return default
+
+def script(name, *args, interpreter=("python3",)):
+    path = HYPR / name
+    if not path.is_file():
+        sys.exit(f"{path} is missing. Run install.sh or update.sh again.")
+    os.execvp(interpreter[0], [*interpreter, str(path), *args])
+
+def downloads():
+    found = run("xdg-user-dir", "DOWNLOAD")
+    if found and Path(found) != HOME:
+        return Path(found)
+    italian = HOME / "Scaricati"
+    return italian if italian.is_dir() else HOME / "Downloads"
+
+def newer_zip(folder):
+    """The newest downloaded Halocline zip, if it is newer than every file in folder."""
+    zips = [p for p in downloads().glob("hyprland-setup*.zip") if p.is_file()]
+    if not zips:
+        return None
+    newest = max(zips, key=lambda p: p.stat().st_mtime)
+    files = folder.rglob("*") if folder else []
+    have = max((p.stat().st_mtime for p in files
+                if p.is_file() and not {".git", "__pycache__"} & set(p.parts)), default=0)
+    return newest if newest.stat().st_mtime > have else None
+
+def unpack(archive):
+    """Unzip into a clean folder of our own, so no old files stay behind."""
+    base = HOME / ".local" / "share" / "halocline"
+    base.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(dir=base) as tmp:
+            with zipfile.ZipFile(archive) as z:
+                z.extractall(tmp)
+            new = Path(tmp) / "hyprland-setup"
+            if not (new / "update.sh").is_file():
+                sys.exit(f"{archive} is not a Halocline zip.")
+            shutil.rmtree(base / "hyprland-setup", ignore_errors=True)
+            new.rename(base / "hyprland-setup")
+    except (OSError, zipfile.BadZipFile) as error:
+        sys.exit(f"Can't unzip {archive}: {error}")
+    return base / "hyprland-setup"
+
+def update(args):
+    if args:
+        folder = Path(args[0]).expanduser()
+    else:
+        saved = read(CONF / "source", "")
+        folder = Path(saved) if saved and (Path(saved) / "update.sh").is_file() else None
+        archive = newer_zip(folder)
+        if archive:
+            try:
+                answer = input(f"Update from {archive}? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer[:1].lower() in ("y", "s"):
+                folder = unpack(archive)
+            elif not folder:
+                sys.exit("Nothing was changed.")
+    if not folder or not (folder / "update.sh").is_file():
+        sys.exit("Can't find update.sh or a hyprland-setup zip in your downloads.\n"
+                 "  halocline update path/to/hyprland-setup")
+    print(f"Updating from {folder}")
+    os.execvp("bash", ["bash", str(folder / "update.sh")])
+
+def gpus():
+    lines = []
+    for card in sorted(glob.glob("/sys/class/drm/card[0-9]*")):
+        if not re.fullmatch(r"card\d+", os.path.basename(card)):
+            continue                      # card0-HDMI-A-1 and friends
+        device = os.path.realpath(card + "/device")
+        driver = os.path.basename(os.path.realpath(device + "/driver"))
+        name = run("lspci", "-s", os.path.basename(device)) or os.path.basename(device)
+        lines.append(f"{name.split(': ', 1)[-1]}  [driver: {driver}]")
+    return lines
+
+def running(pattern, exact=True):
+    return run("pgrep", "-x" if exact else "-f", pattern) is not None
+
+def doctor():
+    out, problems = [], []
+
+    def section(title):
+        out.extend(["", title])
+
+    section("SYSTEM")
+    release = re.search(r'^PRETTY_NAME="?([^"\n]*)', read("/etc/os-release", ""), re.M)
+    out.append(f"  distro    {release[1] if release else 'unknown'}")
+    out.append(f"  kernel    {os.uname().release}")
+    version = run("hyprctl", "version") or run("Hyprland", "--version")
+    out.append(f"  hyprland  {version.splitlines()[0] if version else 'not found'}")
+    inside = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+    out.append(f"  session   {'inside Hyprland' if inside else 'NOT inside Hyprland'}")
+    if not inside:
+        out.append("            (monitors, daemons and config errors can't be checked)")
+
+    if inside:
+        section("MONITORS")
+        try:
+            for m in json.loads(run("hyprctl", "monitors", "-j") or ""):
+                out.append(f"  {m['name']}  {m['width']}x{m['height']}@{m['refreshRate']:.0f}"
+                           f"  scale {m['scale']:g}  transform {m['transform']}")
+        except (ValueError, KeyError):
+            out.append("  could not be read")
+            problems.append("hyprctl monitors failed")
+
+    section("GPU")
+    out.extend(f"  {g}" for g in gpus() or ["none found"])
+    out.append(f"  gpu.lua   {'present (NVIDIA variables set)' if (HYPR / 'gpu.lua').is_file() else 'none'}")
+    nvidia = read("/sys/module/nvidia/version", "")
+    if nvidia:
+        out.append(f"  nvidia    {nvidia}")
+
+    section("SETUP")
+    out.append(f"  keyboard  {read(CONF / 'keyboard')}")
+    out.append(f"  language  {read(CONF / 'lang', 'from system')}")
+    for line in read(CONF / "paths.sh", "folders   missing (paths.sh)").splitlines():
+        out.append(f"  {line}")
+    for name in ("hyprland.lua", "halocline.lua", "theme.lua", "hyprpaper.conf", "user.lua"):
+        found = (HYPR / name).is_file()
+        out.append(f"  {name:<15} {'ok' if found else 'missing'}")
+        if not found and name != "user.lua":
+            problems.append(f"~/.config/hypr/{name} is missing")
+
+    if inside:
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
+        game = (runtime / "hypr-gamemode").exists()
+        caffeine = running("^systemd-inhibit .*--who=caffeine", exact=False)
+        section("DAEMONS")
+        daemons = [(n, running(n)) for n in ("hyprpaper", "waybar", "mako", "swayosd-server",
+                                             "hypridle", "hyprpolkitagent")]
+        daemons.append(("tray-watch.py", running(r"python3 .*/hypr/tray-watch\.py", exact=False)))
+        daemons.append(("clipboard watch", running(r"wl-paste .*--watch", exact=False)))
+        for name, up in daemons:
+            note = ""
+            if name == "hypridle" and not up and (game or caffeine):
+                note = f" (expected: {'game mode' if game else 'caffeine'} is on)"
+            elif not up:
+                problems.append(f"{name} is not running")
+            out.append(f"  {name:<16} {'running' if up else 'STOPPED'}{note}")
+
+    section("PROGRAMS")
+    missing = [n for n in BINARIES if not shutil.which(n)]
+    out.append(f"  {len(BINARIES) - len(missing)} of {len(BINARIES)} found")
+    for name in missing:
+        out.append(f"  MISSING {name} ({BINARIES[name]})")
+        problems.append(f"{name} is not installed")
+    modules = ("import gi, cairo; gi.require_version('Gtk', '3.0'); "
+               "gi.require_version('GtkLayerShell', '0.1'); "
+               "from gi.repository import Gtk, GtkLayerShell")
+    if run("python3", "-c", modules) is None:
+        out.append("  MISSING Python GTK modules (all panels)")
+        problems.append("python-gobject, python-cairo or gtk-layer-shell is broken")
+
+    if inside:
+        section("HYPRLAND CONFIG ERRORS")
+        errors = run("hyprctl", "configerrors")
+        if errors is None:
+            out.append("  could not be read")
+        elif errors and errors.lower() != "no errors":
+            out.extend(f"  {line}" for line in errors.splitlines())
+            problems.append("Hyprland reports config errors")
+        else:
+            out.append("  none")
+
+    section("PROBLEMS")
+    out.extend(f"  - {p}" for p in problems or ["none found"])
+
+    # the report gets pasted in public: hide the home folder and user name
+    text = "\n".join(out[1:]).replace(str(HOME), "~")
+    user = getpass.getuser()
+    text = re.sub(rf"(?<=/){re.escape(user)}(?=/|$)", "USER", text, flags=re.M)
+    print(f"```\n{text}\n```")
+    return 1 if problems else 0
+
+def main(argv):
+    command, args = (argv[0], argv[1:]) if argv else ("help", [])
+    if command == "theme":
+        script("theme.py", *args[:1])
+    elif command == "lang":
+        if not args:
+            print(read(CONF / "lang", "not set (follows the system)"))
+        elif args[0] in ("en", "it", "es", "fr", "de"):
+            script("i18n.py", args[0])
+        else:
+            sys.exit("Use: halocline lang en|it|es|fr|de")
+    elif command == "update":
+        update(args)
+    elif command == "ram":
+        script("ram-report.py", interpreter=("sudo", "python3"))
+    elif command == "doctor":
+        return doctor()
+    elif command in ("help", "-h", "--help"):
+        print(USAGE)
+    else:
+        sys.exit(f"Unknown command: {command}\n{USAGE}")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

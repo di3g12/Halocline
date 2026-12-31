@@ -1,0 +1,96 @@
+# Maintainer: 0rgl <30941756+0rgl at users dot noreply dot github dot com>
+
+pkgname=nordend
+pkgver=0.21.1
+pkgrel=1
+pkgdesc='Fast, native file manager for Wayland, made for photographers'
+arch=('x86_64')
+url='https://github.com/0rgl/nordend'
+# MIT: Nordend, fzy, Tabler Icons, Noctalia palette; MIT OR Apache-2.0: wuffs (THIRD_PARTY.md)
+license=('MIT AND (MIT OR Apache-2.0)')
+depends=(
+  fontconfig
+  freetype2
+  glibc
+  harfbuzz
+  hicolor-icon-theme
+  libgcc
+  libglvnd
+  libjxl.so
+  libstdc++
+  libtomlplusplus.so
+  libwebp.so
+  libwebpdemux.so
+  libxkbcommon
+  pcre2
+  shared-mime-info
+  wayland
+  zlib
+)
+makedepends=(
+  cmake
+  gettext
+  ninja
+  wayland-protocols
+)
+checkdepends=(
+  adwaita-cursors
+  dbus
+  doctest
+  mesa
+  ttf-dejavu
+)
+optdepends=(
+  'udisks2: disks in the sidebar, mounted and ejected'
+  'xdg-desktop-portal: the desktop colours, and Nordend as the file chooser'
+  'gvfs: SFTP and FTP shares'
+  'gvfs-smb: Windows and Samba shares'
+  'gvfs-dnssd: WebDAV shares and Nextcloud'
+  'gvfs-mtp: phones'
+  'gvfs-gphoto2: cameras'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+b2sums=('ce4381b83eddbd8d447b679ca49912c5a65b3cd76a8a79ff136d8243e08f8a6828b06f0700e2a87cc35ed6a704b7d9bb968cfef188e7d6454c756b3364de06e8')
+
+# The Open Build Service rebuilds this when a library changes. With its build number as pkgrel,
+# pacman sees the rebuild as an update.
+if [[ -r /.buildenv ]]; then
+  _release=$(sed -n "s/^BUILD_RELEASE='\([0-9.]*\)'$/\1/p" /.buildenv)
+  pkgrel=${_release:-$pkgrel}
+fi
+
+build() {
+  local cmake_options=(
+    -B build
+    -S nordend-$pkgver
+    -G Ninja
+    -W no-author
+    -D CMAKE_BUILD_TYPE=None
+    -D CMAKE_INSTALL_PREFIX=/usr
+    -D CMAKE_INSTALL_LIBEXECDIR=lib
+    -D NORDEND_WERROR=OFF
+  )
+  CFLAGS+=' -DNDEBUG'
+  CXXFLAGS+=' -DNDEBUG'
+  cmake "${cmake_options[@]}"
+  cmake --build build --target nordend nordend-preview nordend-portal
+}
+
+check() {
+  cmake --build build --target nordend-tests
+  ctest --test-dir build --output-on-failure --no-tests=error
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+
+  cd nordend-$pkgver
+  local licenses="$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 LICENSE -t "$licenses/"
+  install -Dm644 third_party/wuffs/LICENSE-MIT "$licenses/wuffs-LICENSE-MIT"
+  install -Dm644 third_party/wuffs/LICENSE-APACHE "$licenses/wuffs-LICENSE-APACHE"
+  install -Dm644 third_party/fzy/LICENSE "$licenses/fzy-LICENSE"
+  install -Dm644 third_party/tabler-icons/LICENSE "$licenses/tabler-icons-LICENSE"
+  install -Dm644 README.md CHANGELOG.md THIRD_PARTY.md docs/config.example.toml \
+    -t "$pkgdir/usr/share/doc/$pkgname/"
+}

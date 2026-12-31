@@ -1,0 +1,4 @@
+-- YOUR file: updates never replace it. Anything here overrides Halocline.
+-- Example:
+-- hl.config({ input = { kb_layout = "de" } })
+-- hl.bind("SUPER + B", hl.dsp.exec_cmd("firefox"))
